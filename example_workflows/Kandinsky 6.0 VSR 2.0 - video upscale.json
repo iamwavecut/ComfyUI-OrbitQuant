@@ -1,0 +1,232 @@
+{
+  "id": "254ba89c-8c98-54c6-971d-83dda2e2609d",
+  "revision": 0,
+  "last_node_id": 5,
+  "last_link_id": 3,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "OrbitQuantModelLoader",
+      "title": "1 - Select model",
+      "pos": [
+        40,
+        80
+      ],
+      "size": [
+        450,
+        220
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "ORBITQUANT_MODEL",
+          "links": [
+            1
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "summary_json",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "OrbitQuantModelLoader"
+      },
+      "widgets_values": [
+        "WaveCut/Kandinsky-6.0-VSR-2.0-distilled2steps-OrbitQuant-W4A8",
+        "",
+        "",
+        "main",
+        ""
+      ]
+    },
+    {
+      "id": 2,
+      "type": "OrbitQuantUpscaleVideo",
+      "title": "3 - Upscale",
+      "pos": [
+        550,
+        80
+      ],
+      "size": [
+        450,
+        260
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "ORBITQUANT_MODEL",
+          "link": 1
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": [
+            2
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "report_json",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "OrbitQuantUpscaleVideo"
+      },
+      "widgets_values": [
+        "2.25",
+        "fast",
+        1137,
+        "fixed"
+      ]
+    },
+    {
+      "id": 3,
+      "type": "SaveVideo",
+      "title": "4 - Save with workflow",
+      "pos": [
+        1060,
+        80
+      ],
+      "size": [
+        450,
+        220
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 2
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "SaveVideo"
+      },
+      "widgets_values": [
+        "OrbitQuant/kandinsky-vsr",
+        "mp4",
+        "auto"
+      ]
+    },
+    {
+      "id": 4,
+      "type": "Note",
+      "title": "Usage",
+      "pos": [
+        40,
+        620
+      ],
+      "size": [
+        450,
+        220
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "Note"
+      },
+      "widgets_values": [
+        "Kandinsky 6.0 VSR 2.0 needs its release environment (Diffusers 0.43.0, see the model card) selected with python_executable. Scale 2.25 turns 480p into 1080p. The model takes 4n + 1 frames; later frames are dropped. The output keeps the frame rate and has no audio track. Profiles fast and tiles need about 30 and 26 GiB; 24gb and 16gb keep the encoder and the latent upscaler in host memory."
+      ]
+    },
+    {
+      "id": 5,
+      "type": "LoadVideo",
+      "title": "2 - Video",
+      "pos": [
+        40,
+        370
+      ],
+      "size": [
+        450,
+        220
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "links": [
+            3
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoadVideo"
+      },
+      "widgets_values": [
+        "example.mp4",
+        "image"
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      2,
+      0,
+      "ORBITQUANT_MODEL"
+    ],
+    [
+      2,
+      2,
+      0,
+      3,
+      0,
+      "VIDEO"
+    ],
+    [
+      3,
+      5,
+      0,
+      2,
+      1,
+      "VIDEO"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.8,
+      "offset": [
+        0,
+        0
+      ]
+    }
+  },
+  "version": 0.4
+}

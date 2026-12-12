@@ -330,6 +330,7 @@ def _media_schema(legacy_cls):
                     "INT": io.Int,
                     "FLOAT": io.Float,
                     "IMAGE": io.Image,
+                    "VIDEO": io.Video,
                     "AUDIO": io.Audio,
                     "BOOLEAN": io.Boolean,
                 }
@@ -385,6 +386,14 @@ class OrbitQuantGenerateAudioV3(_MediaNodeV3):
     legacy_cls = nodes.MEDIA_NODE_CLASSES["OrbitQuantGenerateAudio"]
 
 
+class OrbitQuantUpscaleImageV3(_MediaNodeV3):
+    legacy_cls = nodes.MEDIA_NODE_CLASSES["OrbitQuantUpscaleImage"]
+
+
+class OrbitQuantUpscaleVideoV3(_MediaNodeV3):
+    legacy_cls = nodes.MEDIA_NODE_CLASSES["OrbitQuantUpscaleVideo"]
+
+
 class OrbitQuantExtension(ComfyExtension):
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
         return [
@@ -399,6 +408,8 @@ class OrbitQuantExtension(ComfyExtension):
             OrbitQuantGenerateImageV3,
             OrbitQuantGenerateModelVideoV3,
             OrbitQuantGenerateAudioV3,
+            OrbitQuantUpscaleImageV3,
+            OrbitQuantUpscaleVideoV3,
         ]
 
 
