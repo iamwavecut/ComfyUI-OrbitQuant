@@ -35,8 +35,6 @@ from comfyui_orbitquant.model import ModelHandle, read_json, validate_layout
 
 def check_environment(adapter: str):
     """Reject incompatible environments before downloading model weights."""
-    import torch
-
     if adapter == "flux3":
         if importlib.util.find_spec("flux3") is None:
             raise RuntimeError(
@@ -110,6 +108,8 @@ def check_environment(adapter: str):
             )
         return
     if adapter == "yue2":
+        import torch
+
         if (
             sys.version_info[:2] != (3, 12)
             or torch.__version__.split("+")[0] != "2.10.0"
