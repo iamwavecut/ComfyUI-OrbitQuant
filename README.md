@@ -1,6 +1,6 @@
 # ComfyUI-OrbitQuant
 
-Generate images, video with audio, and music with WaveCut's OrbitQuant models.
+Generate images, video with audio, and music, and upscale images and video, with WaveCut's OrbitQuant models.
 The model loader downloads an immutable Hugging Face revision and selects the matching runtime.
 Outputs connect to ComfyUI's standard `SaveImage`, `SaveVideo`, and `SaveAudio` nodes.
 
@@ -12,7 +12,7 @@ Outputs connect to ComfyUI's standard `SaveImage`, `SaveVideo`, and `SaveAudio` 
 4. Choose a model in **OrbitQuant Model Loader**. Empty `model_path` and `repo_id` use the selected public release.
 5. Connect the loader to the matching generator and run the workflow.
 
-The [example workflows](example_workflows) include Kandinsky at 320p and 480p, FLUX.2 klein, FLUX.3 klein, MOSS-Image, Fibo 2.0 Dev and Edit Turbo, MiniMax-H3-Image, MiniMax H3, Vimoo 1.0 and 1.0 Lite, YuE2, and Drama 3.
+The [example workflows](example_workflows) include Kandinsky at 320p and 480p, FLUX.2 klein, FLUX.3 klein, MOSS-Image, Fibo 2.0 Dev and Edit Turbo, MiniMax-H3-Image, Ideogram 4.6 Dev, MiniMax H3, pi-H3, Vimoo 1.0 and 1.0 Lite, YuE2, ACE Music v1 Flash, Drama 3, Kandinsky ImageSR 2.0 and Kandinsky 6.0 VSR 2.0.
 Zero dimensions, frames, or steps use that model's release defaults.
 
 ## Models
@@ -39,8 +39,13 @@ Zero dimensions, frames, or steps use that model's release defaults.
 | Vimoo 1.0 Lite | W4A8 | Video | One (first frame) |
 | YuE2 3B | W4A4 | 48 kHz stereo audio | — |
 | Drama 3 | W4A4, W2A2 | Speech audio | Voice references |
+| Ideogram 4.6 Dev | W4A8 | Image | Yes |
+| pi-H3 (MiniMax-H3, 2 or 4 steps) | W4A8 | Video + audio | First and last frame, or up to 9 subjects |
+| ACE Music v1 Flash | W4A8 DiT | Stereo song audio | — |
+| Kandinsky ImageSR 2.0 | W4A8 | Image upscale ×1, ×2, ×4 | Input image |
+| Kandinsky 6.0 VSR 2.0 distilled 2 steps | W4A8 | Video upscale ×2, ×2.25, ×4 | Input video |
 
-The catalog contains 35 public repositories. For a compatible private variant, select its base recipe and set `repo_id`.
+The catalog contains 40 public repositories. For a compatible private variant, select its base recipe and set `repo_id`.
 Use `hf auth login` in the worker environment for private or gated repositories.
 Alternatively, set `model_path` to a complete local release. The loader validates its layout before generation.
 
@@ -58,7 +63,7 @@ Use Python 3.12 and the following packages for the common environment:
 python3.12 -m venv /path/to/orbitquant-env
 source /path/to/orbitquant-env/bin/activate
 python -m pip install torch==2.12.1 torchvision==0.27.1 --index-url https://download.pytorch.org/whl/cu130
-python -m pip install "orbitquant[hf]==0.18.0" \
+python -m pip install "orbitquant[hf]==0.19.1" \
   "diffusers @ git+https://github.com/huggingface/diffusers.git@d961a388fd02e4db38d17350c8dd9b8abe642e05" \
   "transformers>=5.17,<6" accelerate av imageio-ffmpeg pillow librosa soundfile einops kernels bitsandbytes
 python -m orbitquant.cli.main kernels-install
@@ -124,6 +129,46 @@ python -m pip install "orbitquant[hf]==0.18.0" "transformers==5.22.2" accelerate
 The release card pins this commit. No Diffusers release on PyPI includes MiniMax-H3-Image yet (the latest is 0.42.1);
 the pin moves to the first release that does.
 
+Kandinsky ImageSR 2.0 and Kandinsky 6.0 VSR 2.0 share one environment with Diffusers 0.43.0 and KandinskyLab's
+`kandinsky-image-sr` wheel:
+
+```bash
+python -m pip install torch==2.12.1 torchvision==0.27.1 --index-url https://download.pytorch.org/whl/cu130
+python -m pip install "orbitquant[hf]==0.19.1" "diffusers==0.43.0" "transformers>=5.20,<6" accelerate av pillow \
+  "kandinsky-image-sr @ https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/resolve/fd69872c1725fb570b66cdcfbfb4c767c9a4be92/python/kandinsky_image_sr-1.1.1-py3-none-any.whl"
+```
+
+pi-H3 runs on LakonLab's MiniMax-H3 pipeline and streams its weights with `offload-extra`. Follow the
+[pi-H3 setup](https://huggingface.co/WaveCut/pi-H3-OrbitQuant-W4A8#usage) in a separate environment and add
+`imageio` and `lpips`, which LakonLab imports at module level (`python -m pip install imageio lpips`). The worker
+downloads the tokenizer, processor and audio VAE of MiniMax-H3 at the revision the release manifest names.
+
+Ideogram 4.6 Dev uses Ideogram's `ideogram4` package. Accept the repository terms on Hugging Face, then install the
+release requirements in a separate environment:
+
+```bash
+python -m pip install torch==2.15.0 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu132
+python -m pip install accelerate -r requirements.txt   # requirements.txt of WaveCut/Ideogram-4.6-dev-OrbitQuant-W4A8
+```
+
+The release CLI screens the prompt, each reference image and the output with Hive moderation, and the worker does
+the same. Set `HIVE_TEXT_MODERATION_KEY` and `HIVE_VISUAL_MODERATION_KEY` in the environment that starts ComfyUI;
+without them the worker refuses the request before loading the model.
+
+ACE Music v1 Flash runs the release's code: its language model on vLLM and its DiT and audio decoder on PyTorch.
+Install the code at the commit the [model card](https://huggingface.co/WaveCut/ACE-Music-V1-Flash-OrbitQuant-W4A8#use-it)
+names, then OrbitQuant, and select `.venv/bin/python` of that checkout:
+
+```bash
+git clone https://github.com/ACE-Music/ACE-Music-V1-Flash && cd ACE-Music-V1-Flash
+git checkout 54cc0996633b726a1d01c7cec9e05816ef9b758e
+uv sync --extra pytorch --extra vllm --extra encoder-quant
+uv pip install orbitquant==0.19.1
+```
+
+The worker downloads `config.json`, `dit/`, `decoder/` and `lm-int4/` of `ACE-Music/ACE-Music-V1-Flash` at the
+revision the quantized release was built from.
+
 For Boogu, add the pinned official package to the common environment:
 
 ```bash
@@ -146,13 +191,21 @@ The explicit dependency installation above supplies this adapter's runtime. The 
 - **Fibo 2.0:** enter a structured VGL JSON caption. [`bria-vgl`](https://github.com/Bria-AI/vgl) writes one from plain language; the [caption guide](https://huggingface.co/briaai/Fibo-2.0-dev/blob/main/vgl/README.md) describes the fields. Dev uses 50 steps with guidance 5 and the release's negative caption; Edit Turbo uses 4 steps without guidance. Zero dimensions give 1024 × 1024, or the aspect ratio of the first reference image at about one megapixel when references are connected. Connect up to 4 reference images and put the change into the caption's `edit_instruction`. The node has no mask input; the release's `run_fibo2.py --mask` covers masked edits. Profiles are the same as for MOSS-Image. Both models are licensed under CC BY-NC 4.0.
 - **Vimoo 1.0 and 1.0 Lite:** zero dimensions, frames and steps give the original defaults: 1280 × 720, 121 frames at 24 fps, 50 steps. Frame counts must be 4n + 1. Connect one reference image for image to video: it becomes the first frame; without one the node runs text to video. Vimoo 1.0 loads its separate image-to-video transformer for that task. Guidance, flow shift and the negative prompt follow the official examples. The `profile` input `model-offload` keeps the transformer, the text encoder, the autoencoder and the image encoder in host memory and moves each to the GPU for its own stage; `int8-attention` uses INT8 Q·K attention: it is faster and changes the video slightly. Both releases run 8-bit activations over 4-bit weights in the transformer and the Qwen2.5-VL text encoder.
 - **MiniMax-H3-Image:** write a detailed English description of the whole image, as the [model card](https://huggingface.co/WaveCut/MiniMax-H3-Image-OrbitQuant-W4A8) describes; short prompts give plain images. Zero dimensions give 2048 × 2048; both sides must be multiples of 32, and the model is trained for 4 to 20 megapixels (16 MP gives the most detail). Zero steps give the model's six steps; the release supports only that schedule. Connect up to 16 reference images and refer to them in the prompt as `<Picture 1>`, `<Picture 2>` and so on. The `profile` input `model-offload` keeps the transformer, the text encoder and the autoencoder in host memory and moves each to the GPU for its own stage; `int8-attention` uses INT8 Q·K attention: it is faster at 16 MP and changes the image slightly. The release runs 8-bit activations over 4-bit weights in the transformer and the MiniMax-H3 text encoder. The MiniMax-H3-Image Community License excludes use in the European Union, the United Kingdom, the Republic of Korea and the United States.
+- **Ideogram 4.6 Dev:** write a natural-language or structured JSON caption. Zero dimensions give 1024 × 1024, or the size of the first reference image when references are connected; sides must be multiples of 16. Zero steps give the release's 12 steps, one transformer pass per step without guidance. Connect IMAGE references to edit them. `model-offload` keeps the transformer, the language model and the autoencoder in host memory and moves each to the GPU for its own stage. Every request needs the Hive keys described above. The model is licensed under the Ideogram Non-Commercial Model Agreement.
+- **pi-H3:** use MiniMax-H3's prompt format: `integrated_multimodal_description`, `overall_soundscape` and `non_diegetic_music`, with spoken words inside `<d>[Language] ...</d>`. Steps are 2 (default) or 4. Zero dimensions give 832 × 480, or the first frame's aspect at that pixel count; explicit sizes are 832 × 480 or 1024 × 576 in either orientation. Frames are 17n + 5, from 124 (the default, 5.2 s at 24 fps) to 243. The `keyframes` profile uses one connected image as the first frame and a second as the last frame; `subjects` puts up to 9 images of people, animals, objects or places into a new scene. `allocator_cap_gib` is the device-memory budget for streamed weights and activations; zero uses the release's 9 GiB.
+- **ACE Music v1 Flash:** describe genre, instruments, vocals, mood and BPM in `prompt` and put the song text in `lyrics`, with section tags such as `[Verse 1]` and optional arrangement notes after a dash (`[Chorus - Full Band, Stacked Harmonies]`). Empty lyrics give an instrumental. `duration_seconds` sets the length up to 600 s; zero lets the model choose. `low-vram` uses the release's low-VRAM mode. Seeds are reduced to 32 bits, as the release draws them. A product or service that uses the model and is available to others must show "ACE Music" linked to [acemusic.ai](https://acemusic.ai), as the [model card](https://huggingface.co/WaveCut/ACE-Music-V1-Flash-OrbitQuant-W4A8#license-and-attribution) describes; individual audio files need no link.
 - **Drama 3:** enter the text to speak in `prompt`. Connect voice references to `speaker_audio_1` to `speaker_audio_4` and type the words spoken in each reference in the matching `speaker_text_N`. Reference N speaks for `<|speaker:N-1|>`. `frames` limits the generated audio frames; zero uses 500. The `default` profile switches to `eager` for text with speaker tags. `cpu-offload` stores the backbone in host RAM.
+
+**OrbitQuant Upscale Image** runs Kandinsky ImageSR 2.0 over every image of the batch: `scale` 4 or 2 upscales, 1 restores the image at its own size, `creativity` 0–8 sets the calibrated denoising strength (4 is the release default). The `bf16-vae` profile keeps the VAE in BF16 instead of its INT8 kernels. The first call of a new tile layout autotunes kernels; the Triton cache keeps the result for later processes.
+
+**OrbitQuant Upscale Video** runs Kandinsky 6.0 VSR 2.0 at `scale` 2.25 (480p to 1080p), 2 or 4. The model takes 4n + 1 frames, so frames after the last such count are dropped; the report lists `frames_dropped`. The output keeps the frame rate and has no audio track. Profiles `fast` and `tiles` need about 30 and 26 GiB of device memory for 121 frames at 854 × 480 → 1920 × 1088; `24gb` and `16gb` keep the encoder and the latent upscaler in host memory and decode in smaller parts. Each run starts a new worker with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` unless the variable is already set.
 
 **OrbitQuant Generate Image** sends the prompt as typed. The frontend's `{a|b}` dynamic-prompt pass removes every brace and `//` comment, so it is off for this node and JSON captions (Fibo 2.0, Ideogram) arrive intact. The video and audio generators keep it.
 
 ComfyUI unloads its managed models before a worker starts.
 **OrbitQuant Generate Image** has `keep_loaded`, on by default; **OrbitQuant Generate Model Video** has it too, off by default. Its worker stays alive and keeps the last model loaded, so the next request with the same model and profile skips process startup and loading. A request with another model or profile replaces the kept model in the same worker. Another Python environment, an audio run, a run with `keep_loaded` off, an interrupt or the ComfyUI exit stops the worker and frees its GPU memory.
 With `keep_loaded` off, and for audio, each request starts a new worker, loads the model, and releases its CUDA allocations when it finishes.
+Workers use PyTorch's default CUDA allocator: the node removes the `backend:cudaMallocAsync` entry that ComfyUI adds to `PYTORCH_CUDA_ALLOC_CONF` for its own process and keeps any other entries. vLLM (ACE Music) crashes while it captures CUDA graphs under that allocator, and the release memory profiles were measured without it.
 The first request can include downloads and kernel compilation. Published warm pipeline timings exclude those costs.
 
 Cancellation stops the worker process tree. Failed runs report the generation log path.
@@ -165,7 +218,7 @@ The current interface uses V3 `ComfyExtension`, typed schemas, asynchronous exec
 On older ComfyUI versions, the package exposes the legacy mappings. Existing node identifiers remain unchanged.
 The model handle contains only metadata, so ComfyUI does not cache CUDA tensors from an external process.
 
-The new nodes are **OrbitQuant Model Loader**, **OrbitQuant Generate Image**, **OrbitQuant Generate Model Video**, and **OrbitQuant Generate Audio**.
+The new nodes are **OrbitQuant Model Loader**, **OrbitQuant Generate Image**, **OrbitQuant Generate Model Video**, **OrbitQuant Generate Audio**, **OrbitQuant Upscale Image**, and **OrbitQuant Upscale Video**.
 The earlier **OrbitQuant Generate Video** node remains available for existing MiniMax workflows.
 
 This integration follows the current [V3 node API](https://docs.comfy.org/custom-nodes/v3_migration),
@@ -273,6 +326,36 @@ Device memory is the NVML total at 0.2 s intervals and includes the 1.2 GiB that
 The kept worker does not return cached device memory between requests, and the `model-offload` request started while the previous worker still held its memory, so the NVML total does not separate those peaks. The [release card](https://huggingface.co/WaveCut/MiniMax-H3-Image-OrbitQuant-W4A8) measures each profile alone.
 The first text-to-image image, the edit and the `model-offload` image were pixel-identical to the output of the release's `run_minimax_h3_image.py` for the same prompt, image and seed.
 
+### Ideogram 4.6 Dev, Kandinsky ImageSR 2.0, Kandinsky 6.0 VSR 2.0, pi-H3 and ACE Music v1 Flash
+
+These releases ran through ComfyUI v0.48.0's queue (frontend 1.61.17) with the standard save nodes on one RTX 5090 (32 GB, driver 595.112.07), with `orbitquant` 0.19.1 in every environment: Torch 2.12.1 CUDA 13.0 for ComfyUI, Kandinsky and pi-H3, Torch 2.15.0 CUDA 13.2 for Ideogram, and the ACE checkout's Torch 2.14.0 CUDA 13.0 with vLLM 0.34.0.
+Device memory is the NVML total at 0.5 s intervals and includes the 0.5 GiB that the idle ComfyUI server holds. Times are per request and include loading when the request starts a worker or changes the kept model.
+
+| Request | Profile, worker | Device memory peak | Time |
+| --- | --- | ---: | ---: |
+| Ideogram, text to image, 1024 × 1024, first request | default, kept | 14.8 GiB | 16.0 s |
+| Ideogram, text to image, next request | default, kept | 14.8 GiB | 3.0 s |
+| Ideogram, edit with one reference | default, kept | 14.8 GiB | 5.0 s |
+| Ideogram, text to image | model-offload, new worker | not separated | 16.0 s |
+| ImageSR ×2, 1024 → 2048, first request | default, kept | 6.0 GiB | 29.1 s |
+| ImageSR ×4, 1024 → 4096 | default, kept | 6.0 GiB | 14.0 s |
+| ImageSR ×1, restore at 1024 | bf16-vae, kept | 6.9 GiB | 21.1 s |
+| pi-H3, text to video with sound, 832 × 480, 124 frames, 2 steps | default, new worker | 10.1 GiB | 29.1 s |
+| pi-H3, text to video with sound, 4 steps | default, new worker | 9.9 GiB | 35.1 s |
+| pi-H3, first frame from one image (640 × 640) | default, new worker | 9.9 GiB | 30.1 s |
+| pi-H3, subject from one image | subjects, new worker | 9.3 GiB | 30.1 s |
+| VSR ×2.25, 121 frames, 832 × 480 → 1856 × 1088 | fast, new worker | 28.0 GiB | 60.2 s |
+| VSR ×2.25, same clip | 24gb, new worker | 19.7 GiB | 63.1 s |
+| VSR ×2.25, same clip | 16gb, new worker | 14.5 GiB | 66.1 s |
+| ACE Music, 60 s song with lyrics | default, new worker | 11.0 GiB | 78.1 s |
+| ACE Music, length chosen by the model (62.8 s) | default, new worker | 11.0 GiB | 78.1 s |
+
+The `model-offload` request stopped the kept worker first, so the NVML total does not separate its peak.
+The Ideogram text-to-image image and the edit were pixel-identical to the output of the release's `run_ideogram46.py` for the same caption, image and seed, and the `model-offload` image was identical to the default one.
+On the test host no Hive keys were available, so Ideogram's moderation calls were replaced by a stub that passes every check; with keys the worker calls Hive as the release CLI does.
+pi-H3 wrote 24 fps video with 32 kHz stereo sound; ACE Music wrote 48 kHz stereo audio. With an empty Triton cache the first ImageSR request took 105 s and the first VSR videos about 155 s while their kernels tuned; the table shows runs with the cache of those earlier processes.
+FLUX.2 klein 4B (in-process loader) also completed in the same session.
+
 ## Nodes
 
 | Node | Purpose |
@@ -308,7 +391,7 @@ For a manual clone, install the `orbitquant` package into the Python
 environment used by ComfyUI and provision the native kernels explicitly:
 
 ```bash
-python -m pip install "orbitquant>=0.18.0,<1"
+python -m pip install "orbitquant>=0.19.1,<1"
 python -m orbitquant.cli.main kernels-install
 ```
 
@@ -317,7 +400,7 @@ OrbitQuant with its kernel runtime extra. This provides the Triton fallback
 used when no native variant matches:
 
 ```bash
-python -m pip install "orbitquant[hf,kernels]>=0.18.0,<1"
+python -m pip install "orbitquant[hf,kernels]>=0.19.1,<1"
 ```
 
 If you install this node pack from PyPI, the same kernel runtime dependencies
@@ -386,7 +469,7 @@ the public model into a local directory using the same environment as ComfyUI:
 ```bash
 hf download WaveCut/MiniMax-H3-OrbitQuant-W4A4 \
   --local-dir /models/MiniMax-H3-OrbitQuant-W4A4
-python -m pip install "orbitquant[hf,kernels]>=0.18.0,<1"
+python -m pip install "orbitquant[hf,kernels]>=0.19.1,<1"
 python -m pip install \
   "diffusers @ git+https://github.com/huggingface/diffusers.git@abc5e9bf71fd38f53cd471bc3acaa84bc5ecbfdc" \
   "transformers>=5.13,<6" accelerate av soundfile

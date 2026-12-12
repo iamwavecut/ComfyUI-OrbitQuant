@@ -6,7 +6,7 @@ import pytest
 
 from comfyui_orbitquant import media_nodes, model, worker
 from comfyui_orbitquant.catalog import CATALOG, TURBO_SIGMAS
-from comfyui_orbitquant.model import ModelHandle, generation_options
+from comfyui_orbitquant.model import ModelHandle, generation_options, upscale_options
 
 
 def handle(adapter="kandinsky6"):
@@ -29,14 +29,19 @@ def options(adapter="kandinsky6", **kwargs):
 @pytest.mark.parametrize("recipe", CATALOG.values(), ids=CATALOG.keys())
 def test_all_published_recipes_have_valid_defaults(recipe):
     h = ModelHandle(recipe, recipe.repo_id, "sha")
-    result = generation_options(h, recipe.media_type, prompt="test", seed=0, lyrics="test")
-    assert result["steps"] == recipe.steps
-    assert result["width"] == recipe.width
+    if recipe.media_type.endswith("_upscale"):
+        scale = model.UPSCALE_SCALES[recipe.adapter][-1]
+        result = upscale_options(h, recipe.media_type, scale=scale)
+        assert result["profile"] == model.UPSCALE_PROFILES[recipe.adapter][0]
+    else:
+        result = generation_options(h, recipe.media_type, prompt="test", seed=0, lyrics="test")
+        assert result["steps"] == recipe.steps
+        assert result["width"] == recipe.width
     assert ModelHandle.from_dict(h.to_dict()) == h
 
 
 def test_catalog_covers_all_public_model_families():
-    assert len(CATALOG) == 35
+    assert len(CATALOG) == 40
     assert {r.adapter for r in CATALOG.values()} == {
         "kandinsky6",
         "flux_component",
@@ -56,6 +61,11 @@ def test_catalog_covers_all_public_model_families():
         "fibo2",
         "vimoo",
         "minimax_h3_image",
+        "ideogram46",
+        "pi_h3",
+        "kandinsky_image_sr",
+        "kandinsky6_vsr",
+        "ace_music",
     }
     assert not any("lab" in name or "packed-matmul" in name for name in CATALOG)
 
@@ -85,8 +95,12 @@ def test_kandinsky_320p_and_low_memory():
 
 
 def test_mismatched_generator_fails_before_network_or_comfy_import():
-    with pytest.raises(ValueError, match="produces video"):
+    with pytest.raises(ValueError, match="produces video; use OrbitQuant Generate Model Video"):
         media_nodes.OrbitQuantGenerateImage().generate(handle(), "test", 1)
+    with pytest.raises(ValueError, match="use OrbitQuant Upscale Image"):
+        media_nodes.OrbitQuantGenerateImage().generate(handle("kandinsky_image_sr"), "test", 1)
+    with pytest.raises(ValueError, match="use OrbitQuant Generate Image"):
+        media_nodes.OrbitQuantUpscaleImage().upscale(handle("flux2"), [], "4", 4)
 
 
 def test_private_variant_uses_selected_recipe_and_pinned_revision(monkeypatch):
@@ -311,7 +325,7 @@ def test_legacy_download_preserves_checksum_coverage(monkeypatch, tmp_path):
     assert calls[0]["ignore_patterns"] is None
 
 
-@pytest.mark.parametrize("adapter", ["yue2", "minimax_h3"])
+@pytest.mark.parametrize("adapter", ["yue2", "minimax_h3", "ace_music"])
 def test_bundled_runtime_download_preserves_paths(monkeypatch, tmp_path, adapter):
     hub = pytest.importorskip("huggingface_hub")
     calls = []
@@ -799,3 +813,204 @@ def test_call_counter_keeps_the_signature_of_the_wrapped_forward():
     assert names == ["hidden_states", "token_tags", "return_dict"]
     assert counted(1, token_tags=2) == (1, 2)
     assert calls == [1]
+
+
+def test_ideogram46_defaults_references_and_profiles():
+    result = options("ideogram46")
+    assert (result["width"], result["height"], result["steps"]) == (1024, 1024, 12)
+    assert options("ideogram46", references=["a.png", "b.png"])["width"] == 0
+    assert options("ideogram46", references=["a.png"], width=768, height=512)["width"] == 768
+    assert options("ideogram46", profile="model-offload")["profile"] == "model-offload"
+    with pytest.raises(ValueError, match="profiles"):
+        options("ideogram46", profile="int8-attention")
+
+
+def test_ideogram46_requires_hive_moderation_keys(monkeypatch):
+    monkeypatch.setattr(worker, "_has_module", lambda name: True)
+    monkeypatch.delenv("HIVE_TEXT_MODERATION_KEY", raising=False)
+    monkeypatch.setenv("HIVE_VISUAL_MODERATION_KEY", "set")
+    with pytest.raises(RuntimeError, match="HIVE_TEXT_MODERATION_KEY"):
+        worker.check_environment("ideogram46")
+    monkeypatch.setenv("HIVE_TEXT_MODERATION_KEY", "set")
+    worker.check_environment("ideogram46")
+
+
+def test_release_runtimes_report_missing_modules(monkeypatch):
+    monkeypatch.setattr(worker, "_has_module", lambda name: name != "offload_extra")
+    with pytest.raises(RuntimeError, match="pi-H3 needs offload_extra"):
+        worker.check_environment("pi_h3")
+
+
+def test_pi_h3_sizes_steps_frames_and_reference_modes():
+    result = options("pi_h3")
+    assert (result["width"], result["height"], result["steps"], result["frames"]) == (
+        0,
+        0,
+        2,
+        124,
+    )
+    assert result["profile"] == "keyframes"
+    assert options("pi_h3", width=576, height=1024, steps=4, frames=243)["height"] == 1024
+    with pytest.raises(ValueError, match="pi-H3 sizes"):
+        options("pi_h3", width=1024, height=1024)
+    with pytest.raises(ValueError, match="2 or 4 steps"):
+        options("pi_h3", steps=3)
+    with pytest.raises(ValueError, match="17n"):
+        options("pi_h3", frames=125)
+    with pytest.raises(ValueError, match="17n"):
+        options("pi_h3", frames=260)
+    assert len(options("pi_h3", references=["a", "b"])["references"]) == 2
+    with pytest.raises(ValueError, match="first and a last frame"):
+        options("pi_h3", references=["a", "b", "c"])
+    assert len(options("pi_h3", profile="subjects", references=["a"] * 9)["references"]) == 9
+    with pytest.raises(ValueError, match="up to 9"):
+        options("pi_h3", profile="subjects", references=["a"] * 10)
+    assert options("pi_h3", allocator_cap_gib=12)["allocator_cap_gib"] == 12
+
+
+def test_ace_music_duration_profiles_and_command_line(tmp_path):
+    result = generation_options(
+        handle("ace_music"),
+        "audio",
+        prompt="indie pop",
+        seed=2**40 + 7,
+        lyrics="[verse]\nA small test song",
+        duration_seconds=95,
+        profile="low-vram",
+    )
+    assert (result["duration_seconds"], result["profile"], result["steps"]) == (95, "low-vram", 15)
+    args = worker.ace_music_arguments(tmp_path, tmp_path / "base", result, tmp_path / "out")
+    assert args[0] == str(tmp_path / "run_ace_oq.py")
+    assert args[args.index("--models") + 1] == str(tmp_path / "base")
+    assert args[args.index("--lyrics") + 1] == "[verse]\nA small test song"
+    assert args[args.index("--seed") + 1] == "7"
+    assert args[args.index("--duration") + 1] == "95"
+    assert "--duration" not in worker.ace_music_arguments(
+        tmp_path, tmp_path, options("ace_music"), tmp_path
+    )
+    with pytest.raises(ValueError, match="600 seconds"):
+        options("ace_music", duration_seconds=601)
+    with pytest.raises(ValueError, match="ACE Music only"):
+        options("yue2", duration_seconds=60)
+    assert "duration_seconds" in media_nodes._inputs("audio")["optional"]
+
+
+def test_upscale_options_check_scale_creativity_and_profile():
+    image = handle("kandinsky_image_sr")
+    video = handle("kandinsky6_vsr")
+    assert upscale_options(image, "image_upscale", scale=1)["profile"] == "default"
+    assert upscale_options(image, "image_upscale", scale=2, profile="bf16-vae")["scale"] == 2.0
+    with pytest.raises(ValueError, match="scales: 1, 2, 4"):
+        upscale_options(image, "image_upscale", scale=2.25)
+    with pytest.raises(ValueError, match="Creativity"):
+        upscale_options(image, "image_upscale", scale=4, creativity=9)
+    assert upscale_options(video, "video_upscale", scale=2.25)["profile"] == "fast"
+    assert upscale_options(video, "video_upscale", scale=4, profile="16gb")["profile"] == "16gb"
+    with pytest.raises(ValueError, match="profiles"):
+        upscale_options(video, "video_upscale", scale=2, profile="bf16-vae")
+    with pytest.raises(ValueError, match="use OrbitQuant Upscale Video"):
+        upscale_options(video, "image_upscale", scale=2)
+
+
+@pytest.mark.parametrize(
+    "adapter, manifest, files",
+    [
+        (adapter, {key: value}, required)
+        for adapter, (_, key, value, required) in model.RELEASE_LAYOUTS.items()
+    ],
+)
+def test_release_layouts_check_the_manifest_and_runtime_files(tmp_path, adapter, manifest, files):
+    (tmp_path / "manifest.json").write_text(json.dumps({"format": "other"}))
+    with pytest.raises(ValueError, match="requires"):
+        model.validate_layout(tmp_path, adapter)
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=f"missing {files[0]}"):
+        model.validate_layout(tmp_path, adapter)
+    for name in files:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(b"x")
+    model.validate_layout(tmp_path, adapter)
+
+
+def test_ace_music_layout_requires_the_runner_and_the_artifact(tmp_path):
+    with pytest.raises(ValueError, match="missing run_ace_oq.py"):
+        model.validate_layout(tmp_path, "ace_music")
+    for name in (
+        "run_ace_oq.py",
+        "ace_oq.py",
+        "ace_oq_worker.py",
+        "dit-orbitquant/model.safetensors",
+        "dit-orbitquant/orbitquant_manifest.json",
+    ):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(b"x")
+    model.validate_layout(tmp_path, "ace_music")
+
+
+def test_image_upscale_returns_one_comfy_batch(monkeypatch, tmp_path):
+    torch = pytest.importorskip("torch")
+    image = pytest.importorskip("PIL.Image")
+    calls = {}
+
+    def fake_upscale(model_handle, media_type, write_inputs, keep_loaded=False, **settings):
+        calls["inputs"] = write_inputs(tmp_path)
+        calls["settings"] = settings
+        outputs = []
+        for index in range(len(calls["inputs"])):
+            path = tmp_path / f"image-{index}.png"
+            image.new("RGB", (8, 4), (255, 0, 0)).save(path)
+            outputs.append(str(path))
+        return {"images": outputs}, tmp_path
+
+    monkeypatch.setattr(media_nodes, "_upscale", fake_upscale)
+    batch = torch.zeros(2, 2, 4, 3)
+    result, report = media_nodes.OrbitQuantUpscaleImage().upscale(
+        handle("kandinsky_image_sr"), batch, "4", 3
+    )
+    assert result.shape == (2, 4, 8, 3) and result.dtype == torch.float32
+    assert len(calls["inputs"]) == 2
+    assert calls["settings"] == {"scale": 4.0, "creativity": 3, "profile": "default"}
+    assert json.loads(report)["images"][0].endswith("image-0.png")
+
+
+def test_video_upscale_starts_cuda_with_expandable_segments(monkeypatch, tmp_path):
+    submitted = {}
+    monkeypatch.setattr(media_nodes, "_new_destination", lambda m: tmp_path)
+    monkeypatch.setattr(
+        media_nodes,
+        "_submit",
+        lambda m, o, d, total, keep, environment=None: submitted.update(
+            options=o, environment=environment
+        )
+        or {},
+    )
+    media_nodes._upscale(
+        handle("kandinsky6_vsr"),
+        "video_upscale",
+        lambda destination: [str(destination / "input.mp4")],
+        scale=2.25,
+        profile="16gb",
+        seed=5,
+    )
+    assert submitted["environment"] == {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
+    assert submitted["options"]["inputs"] == [str(tmp_path / "input.mp4")]
+    assert submitted["options"]["seed"] == 5
+
+
+@pytest.mark.parametrize(
+    ("comfy_setting", "worker_setting"),
+    [
+        ("backend:cudaMallocAsync", None),
+        ("max_split_size_mb:512,backend:cudaMallocAsync", "max_split_size_mb:512"),
+        ("max_split_size_mb:512", "max_split_size_mb:512"),
+        (None, None),
+    ],
+)
+def test_workers_drop_comfyui_async_allocator(monkeypatch, comfy_setting, worker_setting):
+    if comfy_setting is None:
+        monkeypatch.delenv("PYTORCH_CUDA_ALLOC_CONF", raising=False)
+    else:
+        monkeypatch.setenv("PYTORCH_CUDA_ALLOC_CONF", comfy_setting)
+    assert media_nodes._worker_environment().get("PYTORCH_CUDA_ALLOC_CONF") == worker_setting
+    vsr = media_nodes._worker_environment(media_nodes.VSR_ENVIRONMENT)
+    assert vsr["PYTORCH_CUDA_ALLOC_CONF"] == (worker_setting or "expandable_segments:True")

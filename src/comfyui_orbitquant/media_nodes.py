@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from .catalog import CATALOG
-from .model import ModelHandle, generation_options, resolve_model
+from .model import ModelHandle, generation_options, resolve_model, upscale_options
 from .worker import RESULT_PREFIX
 
 WORKER_SCRIPT = Path(__file__).with_name("worker.py")
@@ -74,11 +74,27 @@ def _stop_process(process):
         process.wait()
 
 
-def _worker_environment() -> dict:
+def _without_async_allocator(setting: str) -> str:
+    return ",".join(
+        part
+        for part in setting.split(",")
+        if part.strip() and part.replace(" ", "") != "backend:cudaMallocAsync"
+    )
+
+
+def _worker_environment(extra: dict | None = None) -> dict:
     environment = dict(os.environ)
     environment["PYTHONUNBUFFERED"] = "1"
     # Do not inject ComfyUI's package paths into a separate model environment.
     environment.pop("PYTHONPATH", None)
+    # ComfyUI switches its own process to cudaMallocAsync through this variable. Workers keep
+    # PyTorch's default allocator: vLLM's CUDA graph capture crashes under cudaMallocAsync, and
+    # the release memory profiles were measured without it.
+    allocator = _without_async_allocator(environment.pop("PYTORCH_CUDA_ALLOC_CONF", ""))
+    if allocator:
+        environment["PYTORCH_CUDA_ALLOC_CONF"] = allocator
+    for key, value in (extra or {}).items():
+        environment.setdefault(key, value)
     return environment
 
 
@@ -171,7 +187,9 @@ def stop_serving():
 atexit.register(stop_serving)
 
 
-def _run_once(request_path: Path, log_path: Path, python_executable, interrupt_check, progress):
+def _run_once(
+    request_path: Path, log_path: Path, python_executable, interrupt_check, progress, environment
+):
     command = [
         python_executable or sys.executable,
         "-u",
@@ -183,7 +201,7 @@ def _run_once(request_path: Path, log_path: Path, python_executable, interrupt_c
             command,
             stdout=log,
             stderr=subprocess.STDOUT,
-            env=_worker_environment(),
+            env=_worker_environment(environment),
             start_new_session=os.name == "posix",
         )
         last_status = time.monotonic()
@@ -249,10 +267,16 @@ def _run_kept(request_path: Path, log_path: Path, python_executable, interrupt_c
 
 
 def run_worker(
-    request: dict, python_executable: str, interrupt_check, progress=None, keep_loaded=False
+    request: dict,
+    python_executable: str,
+    interrupt_check,
+    progress=None,
+    keep_loaded=False,
+    environment=None,
 ) -> dict:
     """Run one request in a worker process. ``keep_loaded`` reuses a process that keeps the
-    model in memory for the next request; otherwise a kept worker is stopped first."""
+    model in memory for the next request; otherwise a kept worker is stopped first.
+    ``environment`` adds variables that a new worker process inherits unless already set."""
     destination = Path(request["destination"])
     request_path = destination / "request.json"
     request_path.write_text(json.dumps(request, indent=2), encoding="utf-8")
@@ -262,7 +286,9 @@ def run_worker(
         _run_kept(request_path, log_path, python_executable, interrupt_check, reporter)
     else:
         stop_serving()
-        _run_once(request_path, log_path, python_executable, interrupt_check, reporter)
+        _run_once(
+            request_path, log_path, python_executable, interrupt_check, reporter, environment
+        )
     result_path = Path(request["result"])
     if not result_path.is_file():
         raise RuntimeError(f"OrbitQuant worker did not return a result. Log: {log_path}")
@@ -284,6 +310,7 @@ def _generate(
     lyrics="",
     speakers=None,
     keep_loaded=False,
+    duration_seconds=0.0,
 ):
     if not isinstance(model, ModelHandle):
         raise ValueError("Connect OrbitQuant Model Loader to this generator")
@@ -302,13 +329,9 @@ def _generate(
         references=["pending"] * len(reference_images) if reference_images is not None else [],
         lyrics=lyrics,
         speakers=[{"path": "pending", "text": text} for _, text in speakers or []],
+        duration_seconds=duration_seconds,
     )
-    import comfy.model_management as mm
-    import folder_paths
-
-    root = Path(folder_paths.get_output_directory()) / "orbitquant"
-    root.mkdir(parents=True, exist_ok=True)
-    destination = Path(tempfile.mkdtemp(prefix=f"{model.recipe.adapter}-", dir=root))
+    destination = _new_destination(model)
     options["references"] = []
     if reference_images is not None:
         import numpy as np
@@ -324,29 +347,64 @@ def _generate(
         path = destination / f"speaker-{index}.wav"
         _write_wav(path, audio)
         options["speakers"].append({"path": str(path), "text": text})
+    result = _submit(model, options, destination, options["steps"] or 1, keep_loaded)
+    return _output_file(result[media_type], destination), json.dumps(result, indent=2)
+
+
+def _new_destination(model) -> Path:
+    import folder_paths
+
+    root = Path(folder_paths.get_output_directory()) / "orbitquant"
+    root.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=f"{model.recipe.adapter}-", dir=root))
+
+
+def _submit(model, options, destination, total, keep_loaded, environment=None) -> dict:
+    import comfy.model_management as mm
+
     mm.throw_exception_if_processing_interrupted()
     mm.unload_all_models()
     mm.soft_empty_cache()
     from comfy.utils import ProgressBar
 
-    progress = ProgressBar(options["steps"] or 1)
+    progress = ProgressBar(total)
     request = {
         "model": model.to_dict(),
         "options": options,
         "destination": str(destination),
         "result": str(destination / "result.json"),
     }
-    result = run_worker(
+    return run_worker(
         request,
         model.python_executable,
         mm.throw_exception_if_processing_interrupted,
         progress.update_absolute,
         keep_loaded=keep_loaded,
+        environment=environment,
     )
-    output = Path(result[media_type]).resolve()
+
+
+def _output_file(value, destination: Path) -> Path:
+    output = Path(value).resolve()
     if not output.is_relative_to(destination.resolve()) or not output.is_file():
         raise RuntimeError("OrbitQuant worker did not produce the expected media file")
-    return output, json.dumps(result, indent=2)
+    return output
+
+
+# The Kandinsky VSR release sets this before CUDA starts; its 16gb profile needs it.
+VSR_ENVIRONMENT = {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
+
+
+def _upscale(model, media_type, write_inputs, keep_loaded=False, **settings):
+    if not isinstance(model, ModelHandle):
+        raise ValueError("Connect OrbitQuant Model Loader to this node")
+    # Reject invalid requests before creating files, unloading models or starting a worker.
+    options = upscale_options(model, media_type, **settings)
+    destination = _new_destination(model)
+    options["inputs"] = write_inputs(destination)
+    environment = VSR_ENVIRONMENT if media_type == "video_upscale" else None
+    result = _submit(model, options, destination, len(options["inputs"]), keep_loaded, environment)
+    return result, destination
 
 
 SPEAKER_SLOTS = 4
@@ -424,18 +482,35 @@ def _inputs(media_type):
                     "minimum_vram",
                     "model-offload",
                     "int8-attention",
+                    "keyframes",
+                    "subjects",
                 ],
                 {
                     "tooltip": "Kandinsky 6: fast, low-memory, exact. MiniMax H3: balanced, speed, "
                     "minimum_vram. Vimoo: model-offload keeps its components in host memory; "
-                    "int8-attention is faster and changes the video slightly."
+                    "int8-attention is faster and changes the video slightly. pi-H3: keyframes "
+                    "uses reference images as the first and last frame, subjects puts up to 9 "
+                    "of them into a new scene."
                 },
             ),
-            allocator_cap_gib=("FLOAT", {"default": 0.0, "min": 0.0, "max": 192.0, "step": 0.25}),
+            allocator_cap_gib=(
+                "FLOAT",
+                {
+                    "default": 0.0,
+                    "min": 0.0,
+                    "max": 192.0,
+                    "step": 0.25,
+                    "tooltip": "Kandinsky 6: PyTorch allocator cap. pi-H3: device-memory budget "
+                    "for streamed weights and activations; zero uses 9 GiB.",
+                },
+            ),
         )
     if media_type == "audio":
         required.update(
-            lyrics=("STRING", {"default": "", "multiline": True, "tooltip": "YuE2 song lyrics."}),
+            lyrics=(
+                "STRING",
+                {"default": "", "multiline": True, "tooltip": "YuE2 and ACE Music song lyrics."},
+            ),
             frames=(
                 "INT",
                 {
@@ -445,7 +520,18 @@ def _inputs(media_type):
                     "tooltip": "Drama 3 frame limit. Zero uses 500.",
                 },
             ),
-            profile=(["default", "exact", "fast", "lowmem", "turbo", "eager", "cpu-offload"],),
+            profile=(
+                [
+                    "default",
+                    "exact",
+                    "fast",
+                    "lowmem",
+                    "turbo",
+                    "eager",
+                    "cpu-offload",
+                    "low-vram",
+                ],
+            ),
         )
     result = {"required": required}
     if media_type == "image":
@@ -454,9 +540,10 @@ def _inputs(media_type):
             "profile": (
                 ["default", "model-offload", "int8-attention"],
                 {
-                    "tooltip": "FLUX.3 Klein, MOSS-Image and Fibo 2.0: model-offload keeps their "
-                    "components in host memory; int8-attention is faster and changes the image "
-                    "slightly."
+                    "tooltip": "model-offload keeps the components in host memory and moves each "
+                    "to the GPU for its own stage (FLUX.3 Klein, MOSS-Image, Fibo 2.0, "
+                    "MiniMax-H3-Image, Ideogram 4.6). int8-attention is faster and changes the "
+                    "image slightly (not Ideogram 4.6)."
                 },
             ),
             "keep_loaded": (
@@ -493,6 +580,17 @@ def _inputs(media_type):
                 "STRING",
                 {"default": "", "tooltip": "The words spoken in the matching reference audio."},
             )
+        # Last, so saved workflows keep their widget order.
+        optional["duration_seconds"] = (
+            "FLOAT",
+            {
+                "default": 0.0,
+                "min": 0.0,
+                "max": 600.0,
+                "step": 1.0,
+                "tooltip": "ACE Music song length. Zero lets the model choose.",
+            },
+        )
         result["optional"] = optional
     return result
 
@@ -601,7 +699,16 @@ class OrbitQuantGenerateAudio:
     CATEGORY = "OrbitQuant"
 
     def generate(
-        self, model, prompt, seed, lyrics="", steps=0, frames=0, profile="default", **slots
+        self,
+        model,
+        prompt,
+        seed,
+        lyrics="",
+        steps=0,
+        frames=0,
+        profile="default",
+        duration_seconds=0.0,
+        **slots,
     ):
         path, report = _generate(
             model,
@@ -613,6 +720,7 @@ class OrbitQuantGenerateAudio:
             profile=profile,
             lyrics=lyrics,
             speakers=_collect_speakers(slots),
+            duration_seconds=duration_seconds,
         )
         from comfy_extras.nodes_audio import load
 
@@ -623,6 +731,125 @@ class OrbitQuantGenerateAudio:
         }, report
 
 
+class OrbitQuantUpscaleImage:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": ("ORBITQUANT_MODEL", {"forceInput": True}),
+                "image": ("IMAGE",),
+                "scale": (["4", "2", "1"], {"tooltip": "1 restores the image at its own size."}),
+                "creativity": (
+                    "INT",
+                    {
+                        "default": 4,
+                        "min": 0,
+                        "max": 8,
+                        "tooltip": "Calibrated denoising strength; 4 is the release default.",
+                    },
+                ),
+            },
+            "optional": {
+                "profile": (
+                    ["default", "bf16-vae"],
+                    {"tooltip": "default runs the VAE on INT8 kernels; bf16-vae keeps it in BF16."},
+                ),
+                "keep_loaded": ("BOOLEAN", {"default": True}),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE", "STRING")
+    RETURN_NAMES = ("image", "report_json")
+    FUNCTION = "upscale"
+    CATEGORY = "OrbitQuant"
+    DESCRIPTION = "Upscale or restore every image of the batch with Kandinsky ImageSR 2.0."
+
+    def upscale(self, model, image, scale, creativity, profile="default", keep_loaded=True):
+        def write_inputs(destination):
+            import numpy as np
+            from PIL import Image
+
+            paths = []
+            for index, tensor in enumerate(image):
+                path = destination / f"input-{index}.png"
+                pixels = (tensor.detach().cpu().numpy() * 255).clip(0, 255).round()
+                Image.fromarray(pixels.astype(np.uint8)).convert("RGB").save(path)
+                paths.append(str(path))
+            return paths
+
+        result, destination = _upscale(
+            model,
+            "image_upscale",
+            write_inputs,
+            keep_loaded=keep_loaded,
+            scale=float(scale),
+            creativity=creativity,
+            profile=profile,
+        )
+        import numpy as np
+        import torch
+        from PIL import Image
+
+        frames = []
+        for value in result["images"]:
+            with Image.open(_output_file(value, destination)) as output:
+                frames.append(np.array(output.convert("RGB"), dtype=np.float32) / 255.0)
+        return torch.from_numpy(np.stack(frames)), json.dumps(result, indent=2)
+
+
+class OrbitQuantUpscaleVideo:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": ("ORBITQUANT_MODEL", {"forceInput": True}),
+                "video": ("VIDEO",),
+                "scale": (["2.25", "2", "4"], {"tooltip": "2.25 turns 480p into 1080p."}),
+                "profile": (
+                    ["fast", "tiles", "24gb", "16gb"],
+                    {
+                        "tooltip": "Memory profiles of the release: 24gb and 16gb keep the encoder "
+                        "and the latent upscaler in host memory outside their stage."
+                    },
+                ),
+                "seed": (
+                    "INT",
+                    {"default": 1137, "min": 0, "max": 2**63 - 1, "control_after_generate": True},
+                ),
+            }
+        }
+
+    RETURN_TYPES = ("VIDEO", "STRING")
+    RETURN_NAMES = ("video", "report_json")
+    FUNCTION = "upscale"
+    CATEGORY = "OrbitQuant"
+    OUTPUT_NODE = True
+    DESCRIPTION = (
+        "Upscale a video with Kandinsky 6.0 VSR 2.0. The model takes 4n + 1 frames: later frames "
+        "are dropped. The output keeps the frame rate and has no audio track."
+    )
+
+    def upscale(self, model, video, scale, profile, seed):
+        def write_inputs(destination):
+            path = destination / "input.mp4"
+            video.save_to(str(path))
+            return [str(path)]
+
+        result, destination = _upscale(
+            model, "video_upscale", write_inputs, scale=float(scale), profile=profile, seed=seed
+        )
+        path = _output_file(result["video"], destination)
+        import folder_paths
+        from comfy_api.latest import InputImpl
+
+        relative = path.relative_to(Path(folder_paths.get_output_directory()).resolve())
+        preview = {"filename": path.name, "subfolder": str(relative.parent), "type": "output"}
+        return {
+            "ui": {"images": [preview], "animated": (True,)},
+            "result": (InputImpl.VideoFromFile(str(path)), json.dumps(result, indent=2)),
+        }
+
+
 MEDIA_NODE_CLASSES = {
     cls.__name__: cls
     for cls in (
@@ -630,6 +857,8 @@ MEDIA_NODE_CLASSES = {
         OrbitQuantGenerateImage,
         OrbitQuantGenerateModelVideo,
         OrbitQuantGenerateAudio,
+        OrbitQuantUpscaleImage,
+        OrbitQuantUpscaleVideo,
     )
 }
 MEDIA_NODE_NAMES = {
@@ -637,4 +866,6 @@ MEDIA_NODE_NAMES = {
     "OrbitQuantGenerateImage": "OrbitQuant Generate Image",
     "OrbitQuantGenerateModelVideo": "OrbitQuant Generate Model Video",
     "OrbitQuantGenerateAudio": "OrbitQuant Generate Audio",
+    "OrbitQuantUpscaleImage": "OrbitQuant Upscale Image",
+    "OrbitQuantUpscaleVideo": "OrbitQuant Upscale Video",
 }

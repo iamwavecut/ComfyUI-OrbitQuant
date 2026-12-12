@@ -24,14 +24,17 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from comfyui_orbitquant.catalog import BOOGU_SOURCE, IDEOGRAM_COMPONENTS, TURBO_SIGMAS
+from comfyui_orbitquant.catalog import (
+    ACE_MUSIC_SOURCE,
+    BOOGU_SOURCE,
+    IDEOGRAM_COMPONENTS,
+    TURBO_SIGMAS,
+)
 from comfyui_orbitquant.model import ModelHandle, read_json, validate_layout
 
 
 def check_environment(adapter: str):
     """Reject incompatible environments before downloading model weights."""
-    import torch
-
     if adapter == "flux3":
         if importlib.util.find_spec("flux3") is None:
             raise RuntimeError(
@@ -89,7 +92,24 @@ def check_environment(adapter: str):
                 "card, then select that environment's python in OrbitQuant Model Loader."
             )
         return
+    if adapter in SEPARATE_RUNTIMES:
+        missing = [name for name in SEPARATE_RUNTIMES[adapter][1] if not _has_module(name)]
+        if missing:
+            raise RuntimeError(
+                f"{SEPARATE_RUNTIMES[adapter][0]} needs {', '.join(missing)} in the selected model "
+                "environment. Install the release requirements from its model card, then select "
+                "that environment's python in OrbitQuant Model Loader."
+            )
+        if adapter == "ideogram46" and not all(os.environ.get(key) for key in HIVE_KEYS):
+            raise RuntimeError(
+                "Ideogram 4.6 screens the prompt, the reference images and the output with Hive "
+                f"moderation, as its release does. Set {' and '.join(HIVE_KEYS)} in the "
+                "environment that starts ComfyUI."
+            )
+        return
     if adapter == "yue2":
+        import torch
+
         if (
             sys.version_info[:2] != (3, 12)
             or torch.__version__.split("+")[0] != "2.10.0"
@@ -131,6 +151,27 @@ def check_environment(adapter: str):
         )
     if adapter == "boogu" and importlib.util.find_spec("boogu") is None:
         raise RuntimeError("Install the Boogu package in the selected model environment")
+
+
+# Adapter: release name, modules its runtime imports.
+SEPARATE_RUNTIMES = {
+    "ideogram46": ("Ideogram 4.6", ("ideogram4.modeling_ideogram4_6", "accelerate")),
+    "pi_h3": ("pi-H3", ("lakonlab", "offload_extra", "av")),
+    "kandinsky_image_sr": ("Kandinsky ImageSR 2.0", ("kandinsky_image_sr",)),
+    "kandinsky6_vsr": (
+        "Kandinsky 6.0 VSR 2.0",
+        ("diffusers.pipelines.kandinsky6.pipeline_kandinsky6_sr", "av"),
+    ),
+    "ace_music": ("ACE Music v1 Flash", ("acemusic.generate", "vllm")),
+}
+HIVE_KEYS = ("HIVE_TEXT_MODERATION_KEY", "HIVE_VISUAL_MODERATION_KEY")
+
+
+def _has_module(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:
+        return False
 
 
 # A serving worker (``--serve``) keeps the last loaded model between requests.
@@ -180,6 +221,7 @@ def resolve_files(handle: ModelHandle) -> Path:
                 "evaluation/*",
                 "evidence/*",
                 "examples/*",
+                "samples/*",
                 "src/evaluation_harness/*",
                 "src/kernel-source/*",
                 ".git*",
@@ -192,7 +234,7 @@ def resolve_files(handle: ModelHandle) -> Path:
                 ignore_patterns=ignore,
             )
         )
-        if handle.recipe.adapter in {"yue2", "minimax_h3", "drama3"}:
+        if handle.recipe.adapter in {"yue2", "minimax_h3", "drama3", "ace_music"}:
             # These runtimes resolve sibling modules and kernels relative to __file__.
             # Hub blob symlinks lose that structure. Hard links preserve it without
             # duplicating checkpoint data on the same filesystem.
@@ -789,6 +831,253 @@ def _run_vimoo(path: Path, options: dict, destination: Path):
     return {"video": str(video_path), "pipeline_seconds": seconds}
 
 
+def _write_progress(destination: Path, step: int, total: int):
+    temporary = destination / "progress.tmp"
+    temporary.write_text(json.dumps({"step": step, "total": total}))
+    temporary.replace(destination / "progress.json")
+
+
+def _import_release(path: Path):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+
+def _run_ideogram46(path: Path, options: dict, destination: Path):
+    from PIL import Image
+
+    _import_release(path)
+    from ideogram4.safety import moderate_image, moderate_prompt
+    from ideogram46_orbitquant import load_pipeline
+
+    text_key, visual_key = (os.environ[key] for key in HIVE_KEYS)
+    references = [Image.open(p).convert("RGB") for p in options["references"]]
+    if moderate_prompt(options["prompt"], text_key):
+        raise ValueError("Hive moderation rejected the prompt")
+    if any(moderate_image(reference, visual_key) for reference in references):
+        raise ValueError("Hive moderation rejected a reference image")
+    profile = options["profile"]
+    pipe = cached(
+        ("ideogram46", str(path), profile),
+        lambda: load_pipeline(path, offload=profile == "model-offload"),
+    )
+    transformer = pipe.conditional_transformer
+    done = {"calls": 0}
+
+    # Sampling is CFG-free: one transformer pass per step.
+    def call():
+        done["calls"] += 1
+        _write_progress(destination, done["calls"], options["steps"])
+
+    if not hasattr(transformer, "oq_progress"):
+        transformer.oq_progress = {"call": None}
+        transformer.forward = _count_calls(
+            transformer.forward, lambda: transformer.oq_progress["call"]()
+        )
+    transformer.oq_progress["call"] = call
+    size = {}
+    if options["width"] and options["height"]:
+        size = dict(width=options["width"], height=options["height"])
+    import torch
+
+    torch.cuda.synchronize()
+    start = time.perf_counter()
+    image = pipe(
+        options["prompt"],
+        reference_images=[references],
+        num_steps=options["steps"],
+        seed=options["seed"],
+        **size,
+    )[0]
+    torch.cuda.synchronize()
+    seconds = time.perf_counter() - start
+    if moderate_image(image, visual_key):
+        raise ValueError("Hive moderation rejected the generated image")
+    image_path = destination / "image.png"
+    image.save(image_path)
+    return {"image": str(image_path), "pipeline_seconds": seconds}
+
+
+PI_H3_DEFAULT_BUDGET_GIB = 9
+
+
+def _run_pi_h3(path: Path, options: dict, destination: Path):
+    from huggingface_hub import snapshot_download
+    from PIL import Image
+
+    _import_release(path)
+    import h3video_runtime as runtime
+
+    budget = int((options["allocator_cap_gib"] or PI_H3_DEFAULT_BUDGET_GIB) * 2**30)
+
+    def load():
+        base = read_json(path / "manifest.json")["base_components"]
+        source = snapshot_download(
+            base["repo"],
+            revision=base["revision"],
+            allow_patterns=[f"{name}/*" for name in base["paths"]],
+        )
+        return runtime.VideoEngine(
+            path, Path(source), budget_bytes=budget, prefetch=True, readahead_bytes=1 << 30
+        )
+
+    engine = cached(("pi_h3", str(path), budget), load)
+    images = [Image.open(p).convert("RGB") for p in options["references"]]
+    kwargs = {}
+    if images and options["profile"] == "subjects":
+        kwargs["references"] = images
+    elif images:
+        kwargs["image"] = images[0]
+        if len(images) > 1:
+            kwargs["last_image"] = images[1]
+    if options["width"] and options["height"]:
+        kwargs["size"] = "576p" if max(options["width"], options["height"]) == 1024 else "480p"
+        kwargs["orientation"] = (
+            "portrait" if options["height"] > options["width"] else "landscape"
+        )
+    import torch
+
+    start = time.perf_counter()
+    try:
+        frames, audio, sample_rate, report = engine.generate(
+            options["prompt"],
+            seed=options["seed"],
+            steps=options["steps"],
+            frames=options["frames"],
+            **kwargs,
+        )
+    finally:
+        # Blocks return to their memory-mapped host views and the GPU memory to the driver.
+        engine.release()
+    torch.cuda.synchronize()
+    seconds = time.perf_counter() - start
+    _write_progress(destination, options["steps"], options["steps"])
+    video_path = destination / "video.mp4"
+    runtime.write_mp4(video_path, frames, audio, sample_rate)
+    return {
+        "video": str(video_path),
+        "pipeline_seconds": seconds,
+        "engine_report": json.loads(json.dumps(report, default=str)),
+    }
+
+
+def _run_kandinsky_image_sr(path: Path, options: dict, destination: Path):
+    from PIL import Image
+
+    _import_release(path)
+    from kandinsky_image_sr_orbitquant import load_pipeline
+
+    profile = options["profile"]
+    pipe = cached(
+        ("kandinsky_image_sr", str(path), profile),
+        lambda: load_pipeline(path, int8_vae=profile != "bf16-vae"),
+    )
+    import torch
+
+    outputs = []
+    torch.cuda.synchronize()
+    start = time.perf_counter()
+    with torch.inference_mode():
+        for index, source in enumerate(options["inputs"]):
+            image = Image.open(source).convert("RGB")
+            result = pipe(
+                image, upscale_factor=int(options["scale"]), creativity=options["creativity"]
+            ).images[0]
+            output = destination / f"image-{index}.png"
+            result.save(output)
+            outputs.append(str(output))
+            _write_progress(destination, index + 1, len(options["inputs"]))
+    torch.cuda.synchronize()
+    return {"images": outputs, "pipeline_seconds": time.perf_counter() - start}
+
+
+def _run_kandinsky6_vsr(path: Path, options: dict, destination: Path):
+    _import_release(path)
+    from kandinsky6_vsr_orbitquant import load_pipeline, read_video, upscale, write_video
+
+    pipe = cached(
+        ("kandinsky6_vsr", str(path), options["profile"]),
+        lambda: load_pipeline(path, profile=options["profile"]),
+    )
+    frames, fps = read_video(options["inputs"][0])
+    # The model takes 4n + 1 frames; the tail beyond the last such count is dropped.
+    usable = (len(frames) - 1) // 4 * 4 + 1
+    import torch
+
+    torch.cuda.synchronize()
+    start = time.perf_counter()
+    result = upscale(pipe, frames[:usable], options["scale"], seed=options["seed"])
+    torch.cuda.synchronize()
+    seconds = time.perf_counter() - start
+    _write_progress(destination, 1, 1)
+    video_path = destination / "video.mp4"
+    write_video(result, video_path, fps)
+    return {
+        "video": str(video_path),
+        "pipeline_seconds": seconds,
+        "frames": usable,
+        "frames_dropped": len(frames) - usable,
+        "fps": fps,
+    }
+
+
+ACE_MUSIC_ATTRIBUTION = "ACE Music (https://acemusic.ai)"
+
+
+def ace_music_arguments(path: Path, models: Path, options: dict, destination: Path) -> list[str]:
+    """Command line of the release's run_ace_oq.py for one request."""
+    arguments = [
+        str(path / "run_ace_oq.py"),
+        "--models",
+        str(models),
+        "--bits",
+        "4",
+        "--caption",
+        options["prompt"],
+        "--lyrics",
+        options["lyrics"],
+        # ACE Music draws its seeds as 32-bit values.
+        "--seed",
+        str(options["seed"] % 2**32),
+        "--out",
+        str(destination / "runs"),
+    ]
+    if options["duration_seconds"]:
+        arguments += ["--duration", f"{options['duration_seconds']:g}"]
+    return arguments
+
+
+def _run_ace_music(path: Path, options: dict, destination: Path):
+    from huggingface_hub import snapshot_download
+
+    models = Path(
+        snapshot_download(
+            ACE_MUSIC_SOURCE[0],
+            revision=ACE_MUSIC_SOURCE[1],
+            allow_patterns=["config.json", "dit/*", "decoder/*", "lm-int4/*"],
+        )
+    )
+    os.environ.setdefault("ACEMUSIC_SPLIT_VOCAB", "1")
+    os.environ["ACEMUSIC_LOW_VRAM"] = "1" if options["profile"] == "low-vram" else "0"
+    old_argv = sys.argv
+    start = time.perf_counter()
+    try:
+        sys.argv = ace_music_arguments(path, models, options, destination)
+        runpy.run_path(str(path / "run_ace_oq.py"), run_name="__main__")
+    finally:
+        sys.argv = old_argv
+    seconds = time.perf_counter() - start
+    songs = sorted((destination / "runs").glob("*/music.wav"))
+    if not songs:
+        raise RuntimeError("ACE Music did not write music.wav")
+    _write_progress(destination, 1, 1)
+    return {
+        "audio": str(songs[-1]),
+        "pipeline_seconds": seconds,
+        "seed_used": options["seed"] % 2**32,
+        "attribution": ACE_MUSIC_ATTRIBUTION,
+    }
+
+
 def drama3_arguments(path: Path, options: dict, destination: Path) -> list[str]:
     """Command line of the release's run_tts.py for one request."""
     arguments = [
@@ -832,6 +1121,15 @@ def _run_drama3(path: Path, options: dict, destination: Path):
     return {"audio": str(destination / "audio.wav"), "pipeline_seconds": seconds}
 
 
+RELEASE_RUNNERS = {
+    "ideogram46": _run_ideogram46,
+    "pi_h3": _run_pi_h3,
+    "kandinsky_image_sr": _run_kandinsky_image_sr,
+    "kandinsky6_vsr": _run_kandinsky6_vsr,
+    "ace_music": _run_ace_music,
+}
+
+
 def run(request: dict) -> dict:
     import torch
 
@@ -867,6 +1165,8 @@ def run(request: dict) -> dict:
         return _run_vimoo(path, options, destination)
     if adapter == "drama3":
         return _run_drama3(path, options, destination)
+    if adapter in RELEASE_RUNNERS:
+        return RELEASE_RUNNERS[adapter](path, options, destination)
     if adapter == "minimax_h3":
         from comfyui_orbitquant.minimax_h3 import MiniMaxH3Release, MiniMaxH3Runner
 

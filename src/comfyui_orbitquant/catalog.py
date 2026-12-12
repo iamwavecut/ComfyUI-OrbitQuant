@@ -140,6 +140,39 @@ def _catalog() -> dict[str, Recipe]:
                 "reference_images": True,
             },
         ),
+        (
+            "Ideogram-4.6-dev",
+            "ideogram46",
+            ("W4A8",),
+            {"steps": 12, "reference_images": True},
+        ),
+        (
+            "pi-H3",
+            "pi_h3",
+            ("W4A8",),
+            {
+                "media_type": "video",
+                # Zero: 832 x 480, or the aspect ratio of the first frame.
+                "width": 0,
+                "height": 0,
+                "steps": 2,
+                "frames": 124,
+                "reference_images": True,
+            },
+        ),
+        (
+            "Kandinsky-ImageSR-2.0",
+            "kandinsky_image_sr",
+            ("W4A8",),
+            {"media_type": "image_upscale", "steps": 1},
+        ),
+        (
+            "Kandinsky-6.0-VSR-2.0-distilled2steps",
+            "kandinsky6_vsr",
+            ("W4A8",),
+            {"media_type": "video_upscale", "steps": 2},
+        ),
+        ("ACE-Music-V1-Flash", "ace_music", ("W4A8",), {"media_type": "audio", "steps": 15}),
     ):
         recipes.extend(
             Recipe(f"WaveCut/{family}-OrbitQuant-{bit}", adapter, **options) for bit in bits
@@ -155,6 +188,7 @@ IDEOGRAM_COMPONENTS = (
     "1874bc70267ba2c823a7239e1d70dd308c8d64dc",
 )
 BOOGU_SOURCE = ("Boogu/Boogu-Image-0.1-Turbo", "47cd26d3c211b030c64ffe60d63b2e17a7c519c2")
+ACE_MUSIC_SOURCE = ("ACE-Music/ACE-Music-V1-Flash", "5d871e92f030e22ff9f2f8b1c61c78ffc7de6549")
 TURBO_SIGMAS = {
     4: [1.0, 0.75, 0.5, 0.25],
     5: [1.0, 0.875, 0.75, 0.5, 0.25],

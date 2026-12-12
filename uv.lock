@@ -153,7 +153,7 @@ wheels = [
 
 [[package]]
 name = "comfyui-orbitquant"
-version = "0.12.1"
+version = "0.13.0"
 source = { editable = "." }
 dependencies = [
     { name = "orbitquant" },
@@ -170,8 +170,8 @@ kernels = [
 
 [package.metadata]
 requires-dist = [
-    { name = "orbitquant", specifier = ">=0.18.0,<1" },
-    { name = "orbitquant", extras = ["hf", "kernels"], marker = "extra == 'kernels'", specifier = ">=0.18.0,<1" },
+    { name = "orbitquant", specifier = ">=0.19.1,<1" },
+    { name = "orbitquant", extras = ["hf", "kernels"], marker = "extra == 'kernels'", specifier = ">=0.19.1,<1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.4" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12" },
 ]
@@ -818,7 +818,7 @@ wheels = [
 
 [[package]]
 name = "orbitquant"
-version = "0.18.0"
+version = "0.19.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "huggingface-hub" },
@@ -829,9 +829,9 @@ dependencies = [
     { name = "torch" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/63/62/a8e1873445f21e3dff3cd80b356c900e3b420ce87ef9366c32bcc60c0987/orbitquant-0.18.0.tar.gz", hash = "sha256:7da911d82e76a3ee994d77a72843da4e3a844dfec05b83d8adbedfe77a6ac7a8", size = 11500955, upload-time = "2026-11-10T17:38:49.4Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d9/6a/0bd3910ad8a597f7dc65a7d70b78372fcba44f18673775a38a0ea5133660/orbitquant-0.19.1.tar.gz", hash = "sha256:7984917798903be9660860b14c68c5a8e29cdd5df58dc7a1162a4f8014b37a8d", size = 11526829, upload-time = "2026-12-01T13:22:31.363Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9b/89/9bb74c529ecf32833af64cb6b12320bf79d5322fc961309e3ae739922671/orbitquant-0.18.0-py3-none-any.whl", hash = "sha256:5fb3619d9dd5b2ef41fe5e72879f2e2f64375a3e530cc7f1530ad0d34a298ff0", size = 370493, upload-time = "2026-11-10T17:38:47.291Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/2b/218702ab4a1f923f76289cd118733878648cc13ed744b2884ad74d16dbfd/orbitquant-0.19.1-py3-none-any.whl", hash = "sha256:85e77d4b5a04bb845ee1c76a22ca58972de1fe857b025511c84aa997905f468f", size = 396050, upload-time = "2026-12-01T13:22:29.132Z" },
 ]
 
 [package.optional-dependencies]

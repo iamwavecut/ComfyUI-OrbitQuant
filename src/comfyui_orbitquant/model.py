@@ -55,6 +55,45 @@ def read_json(path: Path):
     return value
 
 
+# Adapter: release name, manifest key, its expected value, files the runtime reads.
+RELEASE_LAYOUTS = {
+    "ideogram46": (
+        "Ideogram 4.6",
+        "source_model",
+        "ideogram-ai/Ideogram-4.6-dev",
+        (
+            "ideogram46_orbitquant.py",
+            "transformer/model.safetensors",
+            "text_encoder/model.safetensors",
+            "vae/diffusion_pytorch_model.safetensors",
+        ),
+    ),
+    "pi_h3": (
+        "pi-H3",
+        "format",
+        "pi-h3-orbitquant-w4a8",
+        (
+            "h3video_runtime.py",
+            "text_encoder/model.safetensors",
+            "transformer_2step/model.safetensors",
+            "transformer_4step/model.safetensors",
+        ),
+    ),
+    "kandinsky_image_sr": (
+        "Kandinsky ImageSR 2.0",
+        "format",
+        "kandinsky-image-sr-orbitquant",
+        ("kandinsky_image_sr_orbitquant.py", "transformer/model.safetensors"),
+    ),
+    "kandinsky6_vsr": (
+        "Kandinsky 6.0 VSR 2.0",
+        "format",
+        "kandinsky6-vsr-orbitquant",
+        ("kandinsky6_vsr_orbitquant.py", "transformer/model.safetensors"),
+    ),
+}
+
+
 def validate_layout(path: Path, adapter: str):
     if adapter == "kandinsky6":
         config = read_json(path / "config.json")
@@ -195,6 +234,25 @@ def validate_layout(path: Path, adapter: str):
             if not (path / name).is_file():
                 raise ValueError(f"Drama 3 release is missing {name}")
         return
+    elif adapter in RELEASE_LAYOUTS:
+        name, key, expected, required = RELEASE_LAYOUTS[adapter]
+        if read_json(path / "manifest.json").get(key) != expected:
+            raise ValueError(f"Selected recipe requires a {name} OrbitQuant release")
+        for file in required:
+            if not (path / file).is_file():
+                raise ValueError(f"{name} release is missing {file}")
+        return
+    elif adapter == "ace_music":
+        for name in (
+            "run_ace_oq.py",
+            "ace_oq.py",
+            "ace_oq_worker.py",
+            "dit-orbitquant/model.safetensors",
+            "dit-orbitquant/orbitquant_manifest.json",
+        ):
+            if not (path / name).is_file():
+                raise ValueError(f"ACE Music OrbitQuant release is missing {name}")
+        return
     elif adapter == "boogu":
         config = read_json(path / "transformer/config.json")
         if config.get("_class_name") != "BooguImageTransformer2DModel":
@@ -232,12 +290,10 @@ def generation_options(
     references: list[str] | None = None,
     lyrics: str = "",
     speakers: list[dict] | None = None,
+    duration_seconds: float = 0,
 ) -> dict:
     recipe = handle.recipe
-    if recipe.media_type != media_type:
-        raise ValueError(
-            f"This model produces {recipe.media_type}; use the matching generator node"
-        )
+    _check_media_type(recipe, media_type)
     if not prompt.strip():
         raise ValueError("Prompt must not be empty")
     if not 0 <= seed < 2**63:
@@ -255,8 +311,16 @@ def generation_options(
     )
     multiple = 32 if recipe.adapter in {"minimax_h3", "minimax_h3_image"} else 16
     # An edit without explicit dimensions keeps the first reference image's size.
-    if recipe.adapter in {"flux3", "fibo2"} and references and not explicit_size:
+    if recipe.adapter in {"flux3", "fibo2", "ideogram46"} and references and not explicit_size:
         width = height = 0
+    elif recipe.adapter == "pi_h3":
+        if not explicit_size:
+            # The runtime picks the 480p landscape canvas, or the first frame's aspect.
+            width = height = 0
+        elif (width, height) not in PI_H3_CANVASES:
+            raise ValueError(
+                "pi-H3 sizes: 832 x 480 or 1024 x 576, landscape or portrait; zero uses 480p"
+            )
     elif media_type != "audio" and (width % multiple or height % multiple):
         raise ValueError(f"Width and height must be positive multiples of {multiple}")
     if recipe.adapter in {"kandinsky6", "wan_component", "vimoo"} and frames % 4 != 1:
@@ -271,6 +335,10 @@ def generation_options(
         raise ValueError("Turbo Image supports 4, 5, 6, 7 or 8 steps")
     if recipe.adapter == "kandinsky6" and steps != 10:
         raise ValueError("The released Kandinsky distilled profiles use 10 steps")
+    if recipe.adapter == "pi_h3" and steps not in (2, 4):
+        raise ValueError("pi-H3 runs 2 or 4 steps")
+    if recipe.adapter == "pi_h3" and not (124 <= frames <= 243 and (frames - 5) % 17 == 0):
+        raise ValueError("pi-H3 frame counts are 17n + 5, from 124 to 243")
     if references and not recipe.reference_images:
         raise ValueError(f"Reference images are not supported by the {recipe.adapter} adapter")
     if recipe.adapter == "flux3" and len(references or []) > 10:
@@ -293,14 +361,27 @@ def generation_options(
         "fibo2": ("default", "model-offload", "int8-attention"),
         "vimoo": ("default", "model-offload", "int8-attention"),
         "minimax_h3_image": ("default", "model-offload", "int8-attention"),
+        "ideogram46": ("default", "model-offload"),
+        "pi_h3": ("keyframes", "subjects"),
+        "ace_music": ("default", "low-vram"),
     }.get(recipe.adapter, ("default",))
     profile = profiles[0] if profile == "default" and recipe.adapter != "drama3" else profile
     if profile not in profiles:
         raise ValueError(f"{recipe.adapter} profiles: {', '.join(profiles)}")
+    if recipe.adapter == "pi_h3":
+        limit = 2 if profile == "keyframes" else 9
+        if len(references or []) > limit:
+            raise ValueError(
+                "pi-H3 takes a first and a last frame (keyframes) or up to 9 subject images"
+            )
     if not math.isfinite(allocator_cap_gib) or allocator_cap_gib < 0:
         raise ValueError("Allocator cap must be finite and nonnegative")
-    if allocator_cap_gib and recipe.adapter != "kandinsky6":
-        raise ValueError("The allocator cap is available for Kandinsky profiles only")
+    if allocator_cap_gib and recipe.adapter not in {"kandinsky6", "pi_h3"}:
+        raise ValueError("The allocator cap is available for Kandinsky 6 and pi-H3 only")
+    if not math.isfinite(duration_seconds) or not 0 <= duration_seconds <= 600:
+        raise ValueError("Duration must be between 0 and 600 seconds")
+    if duration_seconds and recipe.adapter != "ace_music":
+        raise ValueError("The duration is available for ACE Music only")
     if recipe.adapter == "yue2" and not lyrics.strip():
         raise ValueError("YuE2 requires lyrics")
     speakers = speakers or []
@@ -324,4 +405,51 @@ def generation_options(
         references=references or [],
         lyrics=lyrics,
         speakers=speakers,
+        duration_seconds=duration_seconds,
     )
+
+
+PI_H3_CANVASES = {(832, 480), (480, 832), (1024, 576), (576, 1024)}
+GENERATOR_NODES = {
+    "image": "OrbitQuant Generate Image",
+    "video": "OrbitQuant Generate Model Video",
+    "audio": "OrbitQuant Generate Audio",
+    "image_upscale": "OrbitQuant Upscale Image",
+    "video_upscale": "OrbitQuant Upscale Video",
+}
+UPSCALE_SCALES = {"kandinsky_image_sr": (1.0, 2.0, 4.0), "kandinsky6_vsr": (2.0, 2.25, 4.0)}
+UPSCALE_PROFILES = {
+    "kandinsky_image_sr": ("default", "bf16-vae"),
+    "kandinsky6_vsr": ("fast", "tiles", "24gb", "16gb"),
+}
+
+
+def _check_media_type(recipe: Recipe, media_type: str):
+    if recipe.media_type != media_type:
+        node = GENERATOR_NODES[recipe.media_type]
+        raise ValueError(f"This model produces {recipe.media_type}; use {node}")
+
+
+def upscale_options(
+    handle: ModelHandle,
+    media_type: str,
+    *,
+    scale: float,
+    seed: int = 0,
+    creativity: int = 4,
+    profile: str = "default",
+) -> dict:
+    recipe = handle.recipe
+    _check_media_type(recipe, media_type)
+    scales = UPSCALE_SCALES[recipe.adapter]
+    if float(scale) not in scales:
+        raise ValueError(f"{recipe.adapter} scales: {', '.join(f'{s:g}' for s in scales)}")
+    if not 0 <= seed < 2**63:
+        raise ValueError("Seed must be between 0 and 2**63 - 1")
+    if not 0 <= creativity <= 8:
+        raise ValueError("Creativity must be between 0 and 8")
+    profiles = UPSCALE_PROFILES[recipe.adapter]
+    profile = profiles[0] if profile == "default" else profile
+    if profile not in profiles:
+        raise ValueError(f"{recipe.adapter} profiles: {', '.join(profiles)}")
+    return dict(scale=float(scale), seed=seed, creativity=creativity, profile=profile)
