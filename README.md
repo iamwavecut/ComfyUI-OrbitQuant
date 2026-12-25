@@ -63,10 +63,9 @@ Use Python 3.12 and the following packages for the common environment:
 python3.12 -m venv /path/to/orbitquant-env
 source /path/to/orbitquant-env/bin/activate
 python -m pip install torch==2.12.1 torchvision==0.27.1 --index-url https://download.pytorch.org/whl/cu130
-python -m pip install "orbitquant[hf]==0.19.1" \
+python -m pip install "orbitquant[hf]==0.22.0" \
   "diffusers @ git+https://github.com/huggingface/diffusers.git@d961a388fd02e4db38d17350c8dd9b8abe642e05" \
   "transformers>=5.17,<6" accelerate av imageio-ffmpeg pillow librosa soundfile einops kernels bitsandbytes
-python -m orbitquant.cli.main kernels-install
 ```
 
 Set `python_executable=/path/to/orbitquant-env/bin/python` in the loader.
@@ -134,7 +133,7 @@ Kandinsky ImageSR 2.0 and Kandinsky 6.0 VSR 2.0 share one environment with Diffu
 
 ```bash
 python -m pip install torch==2.12.1 torchvision==0.27.1 --index-url https://download.pytorch.org/whl/cu130
-python -m pip install "orbitquant[hf]==0.19.1" "diffusers==0.43.0" "transformers>=5.20,<6" accelerate av pillow \
+python -m pip install "orbitquant[hf]==0.22.0" "diffusers==0.43.0" "transformers>=5.20,<6" accelerate av pillow \
   "kandinsky-image-sr @ https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/resolve/fd69872c1725fb570b66cdcfbfb4c767c9a4be92/python/kandinsky_image_sr-1.1.1-py3-none-any.whl"
 ```
 
@@ -163,7 +162,7 @@ names, then OrbitQuant, and select `.venv/bin/python` of that checkout:
 git clone https://github.com/ACE-Music/ACE-Music-V1-Flash && cd ACE-Music-V1-Flash
 git checkout 54cc0996633b726a1d01c7cec9e05816ef9b758e
 uv sync --extra pytorch --extra vllm --extra encoder-quant
-uv pip install orbitquant==0.19.1
+uv pip install orbitquant==0.22.0
 ```
 
 The worker downloads `config.json`, `dit/`, `decoder/` and `lm-int4/` of `ACE-Music/ACE-Music-V1-Flash` at the
@@ -381,18 +380,19 @@ git clone https://github.com/iamwavecut/ComfyUI-OrbitQuant.git
 ```
 
 ComfyUI-Manager installs `requirements.txt` (the `orbitquant` package) and then
-runs `install.py`, which provisions the optimized native kernel package for
-the current runtime by downloading the matching prebuilt variant wheel from
-the OrbitQuant GitHub release. Provisioning is best effort: when no variant
-matches the runtime, packed runtime modes fall back to OrbitQuant's Triton or
+runs `install.py`, which reports the native kernels that the current runtime
+loads. The `orbitquant` wheels for Linux, macOS (Apple silicon) and Windows
+contain them, so nothing is downloaded or compiled. They need PyTorch 2.10 or
+newer; without them packed runtime modes fall back to OrbitQuant's Triton or
 dequantized paths and the node pack keeps working.
 
 For a manual clone, install the `orbitquant` package into the Python
-environment used by ComfyUI and provision the native kernels explicitly:
+environment used by ComfyUI. The second command shows which native kernels it
+loads:
 
 ```bash
-python -m pip install "orbitquant>=0.19.1,<1"
-python -m orbitquant.cli.main kernels-install
+python -m pip install "orbitquant>=0.22,<1"
+python -m orbitquant.cli.main kernels-status
 ```
 
 For the default optimized `runtime_mode="auto_fused"` path on CUDA, install
@@ -400,7 +400,7 @@ OrbitQuant with its kernel runtime extra. This provides the Triton fallback
 used when no native variant matches:
 
 ```bash
-python -m pip install "orbitquant[hf,kernels]>=0.19.1,<1"
+python -m pip install "orbitquant[hf,kernels]>=0.22,<1"
 ```
 
 If you install this node pack from PyPI, the same kernel runtime dependencies
@@ -469,7 +469,7 @@ the public model into a local directory using the same environment as ComfyUI:
 ```bash
 hf download WaveCut/MiniMax-H3-OrbitQuant-W4A4 \
   --local-dir /models/MiniMax-H3-OrbitQuant-W4A4
-python -m pip install "orbitquant[hf,kernels]>=0.19.1,<1"
+python -m pip install "orbitquant[hf,kernels]>=0.22,<1"
 python -m pip install \
   "diffusers @ git+https://github.com/huggingface/diffusers.git@abc5e9bf71fd38f53cd471bc3acaa84bc5ecbfdc" \
   "transformers>=5.13,<6" accelerate av soundfile

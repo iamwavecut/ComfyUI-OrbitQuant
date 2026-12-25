@@ -1,1 +1,1 @@
-orbitquant>=0.19.1,<1
+orbitquant>=0.22,<1
