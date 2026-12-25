@@ -11,11 +11,11 @@ def test_requirements_matches_pyproject_pin():
     requirements = (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8").split()
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
-    assert requirements == ["orbitquant>=0.19.1,<1"]
-    assert '"orbitquant>=0.19.1,<1"' in pyproject
+    assert requirements == ["orbitquant>=0.22,<1"]
+    assert '"orbitquant>=0.22,<1"' in pyproject
 
 
-def _run_install_hook(tmp_path, *, fake_orbitquant: bool, kernels_exit: int = 0):
+def _run_install_hook(tmp_path, *, fake_orbitquant: bool, kernels_exit: int = 0, cuda: bool = True):
     site_dir = tmp_path / "site"
     site_dir.mkdir()
     if not fake_orbitquant:
@@ -34,13 +34,16 @@ def _run_install_hook(tmp_path, *, fake_orbitquant: bool, kernels_exit: int = 0)
         (package_dir / "__init__.py").write_text("", encoding="utf-8")
         (cli_dir / "__init__.py").write_text("", encoding="utf-8")
         report = {
-            "source": "release" if kernels_exit == 0 else "unavailable",
-            "variant": "torch-stable-abi211-cpu-x86_64-linux" if kernels_exit == 0 else None,
-            "detail": "test detail",
+            "libraries": {
+                "cpu": "/site/orbitquant/_native/orbitquant_cpu.so",
+                "cuda": "/site/orbitquant/_native/orbitquant_cuda.so" if cuda else None,
+            },
+            "detail": {"cpu": "test detail cpu", "cuda": "test detail cuda"},
         }
         (cli_dir / "main.py").write_text(
             "import json\n"
             "import sys\n"
+            "assert sys.argv[1:] == ['kernels-status'], sys.argv\n"
             f"print(json.dumps({report!r}))\n"
             f"sys.exit({kernels_exit})\n",
             encoding="utf-8",
@@ -56,20 +59,28 @@ def _run_install_hook(tmp_path, *, fake_orbitquant: bool, kernels_exit: int = 0)
     )
 
 
-def test_install_hook_reports_provisioned_kernels(tmp_path):
-    result = _run_install_hook(tmp_path, fake_orbitquant=True, kernels_exit=0)
+def test_install_hook_reports_native_kernels(tmp_path):
+    result = _run_install_hook(tmp_path, fake_orbitquant=True)
 
     assert result.returncode == 0
-    assert "source=release" in result.stdout
-    assert "variant=torch-stable-abi211-cpu-x86_64-linux" in result.stdout
+    assert "native kernels ready: cpu, cuda." in result.stdout
+    assert result.stderr == ""
 
 
-def test_install_hook_never_fails_when_no_variant_matches(tmp_path):
+def test_install_hook_names_the_backend_without_native_kernels(tmp_path):
+    result = _run_install_hook(tmp_path, fake_orbitquant=True, cuda=False)
+
+    assert result.returncode == 0
+    assert "native kernels ready: cpu." in result.stdout
+    assert "no native cuda kernels" in result.stderr
+    assert "test detail cuda" in result.stderr
+
+
+def test_install_hook_never_fails_when_the_check_fails(tmp_path):
     result = _run_install_hook(tmp_path, fake_orbitquant=True, kernels_exit=1)
 
     assert result.returncode == 0
-    assert "Triton or dequantized fallbacks" in result.stderr
-    assert "test detail" in result.stderr
+    assert "the native kernel check failed" in result.stderr
 
 
 def test_install_hook_never_fails_without_orbitquant(tmp_path):

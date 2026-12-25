@@ -153,7 +153,7 @@ wheels = [
 
 [[package]]
 name = "comfyui-orbitquant"
-version = "0.13.0"
+version = "0.13.1"
 source = { editable = "." }
 dependencies = [
     { name = "orbitquant" },
@@ -170,8 +170,8 @@ kernels = [
 
 [package.metadata]
 requires-dist = [
-    { name = "orbitquant", specifier = ">=0.19.1,<1" },
-    { name = "orbitquant", extras = ["hf", "kernels"], marker = "extra == 'kernels'", specifier = ">=0.19.1,<1" },
+    { name = "orbitquant", specifier = ">=0.22,<1" },
+    { name = "orbitquant", extras = ["hf", "kernels"], marker = "extra == 'kernels'", specifier = ">=0.22,<1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.4" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12" },
 ]
@@ -818,9 +818,10 @@ wheels = [
 
 [[package]]
 name = "orbitquant"
-version = "0.19.1"
+version = "0.22.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "filelock" },
     { name = "huggingface-hub" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -829,9 +830,13 @@ dependencies = [
     { name = "torch" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d9/6a/0bd3910ad8a597f7dc65a7d70b78372fcba44f18673775a38a0ea5133660/orbitquant-0.19.1.tar.gz", hash = "sha256:7984917798903be9660860b14c68c5a8e29cdd5df58dc7a1162a4f8014b37a8d", size = 11526829, upload-time = "2026-12-01T13:22:31.363Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/59/6f/c27165b1e52bbcf008bb025c84d1911fd0eba57f77a82f887f63bec04494/orbitquant-0.22.0.tar.gz", hash = "sha256:75706f307b9e3b9e1411705c4116c54694a4257258475c938c0390a328df398e", size = 684185, upload-time = "2026-12-25T18:33:43.823Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2d/2b/218702ab4a1f923f76289cd118733878648cc13ed744b2884ad74d16dbfd/orbitquant-0.19.1-py3-none-any.whl", hash = "sha256:85e77d4b5a04bb845ee1c76a22ca58972de1fe857b025511c84aa997905f468f", size = 396050, upload-time = "2026-12-01T13:22:29.132Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/de/240f84e05e34e869a11d83862a1a10cf9858e1a5f27f6a41857e87fcf041/orbitquant-0.22.0-py3-none-any.whl", hash = "sha256:ec45c14dfc97f80fe23f1a0db223cb1230b93926f8e7fad706c98afad42fe8d9", size = 488748, upload-time = "2026-12-25T18:33:33.239Z" },
+    { url = "https://files.pythonhosted.org/packages/68/57/fc4073cc2a07930b9777594887621495395086c155deabd6ae0a96c415ec/orbitquant-0.22.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:34e77d11863e2c0760d0cb930517b32521dfe589da9d4a45e464a9c692eae6ec", size = 629916, upload-time = "2026-12-25T18:33:34.76Z" },
+    { url = "https://files.pythonhosted.org/packages/e1/e8/ca6f4cc42a3124a9be663e220d851305bab6a46aad16fa2c06b0c51d6fba/orbitquant-0.22.0-py3-none-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:ef3f49ff75f10a63bbda980ba1f9913d54ee03032376f78180c5bb89a2e7c82d", size = 9371561, upload-time = "2026-12-25T18:33:36.571Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/a9/33010914469f2a4730077d5f7fd34fa714ace7dcfc81385d56a89db5ae01/orbitquant-0.22.0-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:f1c5c357eb9091e2c0816d008104a04787c8ef6113d3723868407a3c87307d7d", size = 9506444, upload-time = "2026-12-25T18:33:39.367Z" },
+    { url = "https://files.pythonhosted.org/packages/72/d7/8de19ac84ab90f04ebd0a9710b81f92f0905d1869bb130769b8b1e2a7b32/orbitquant-0.22.0-py3-none-win_amd64.whl", hash = "sha256:a18de6a35c21a3ea26636813ebee89571a3394ce00c347a94eb9dd73165f9888", size = 8422008, upload-time = "2026-12-25T18:33:41.982Z" },
 ]
 
 [package.optional-dependencies]
